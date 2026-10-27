@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRole } from "@/components/role";
 import { can } from "@/lib/access";
 import { Button, Card, DeadlineChip, ErrorBox, FlagChips, Loading, RiskBadge, StatusPill } from "@/components/ui";
-import { api, type CaseDetail, type Grounding, type SimilarCase, type TraceStep } from "@/lib/api";
+import { api, streamTriage, type CaseDetail, type Grounding, type SimilarCase, type TraceStep } from "@/lib/api";
 
 const AGENT_LABELS: Record<string, string> = {
   screen: "Safety Screen (injection + language)",
@@ -19,7 +19,23 @@ const AGENT_LABELS: Record<string, string> = {
 
 const pct = (x: number | null | undefined) => (x === null || x === undefined ? "—" : `${Math.round(x * 100)}%`);
 
-function Trace({ steps }: { steps: TraceStep[] }) {
+const PIPELINE = ["screen", "classify", "research", "route"];
+
+/** Agent trace. While `running`, finished steps appear as they arrive and the agents still to
+ *  run show blinking bullets, so the reviewer can see when the whole pipeline is done. */
+function Trace({ steps, running = false }: { steps: TraceStep[]; running?: boolean }) {
+  const doneAgents = steps.map((s) => s.agent);
+  const routed = steps.find((s) => s.agent === "route")?.output.route as string | undefined;
+  const pending = running
+    ? [
+        ...PIPELINE.filter((a) => !doneAgents.includes(a)),
+        ...(routed === "compliance"
+          ? ["escalate"].filter((a) => !doneAgents.includes(a))
+          : routed === "auto_draft"
+            ? ["draft", "verify"].filter((a) => !doneAgents.includes(a))
+            : ["draft-or-escalate"]),
+      ]
+    : [];
   return (
     <ol className="relative ml-2 border-l-2 border-navy-light">
       {steps.map((s, i) => (
@@ -39,6 +55,17 @@ function Trace({ steps }: { steps: TraceStep[] }) {
               </div>
             ))}
           </dl>
+        </li>
+      ))}
+      {pending.map((a, i) => (
+        <li key={a} className="mb-4 ml-4" aria-live="polite">
+          <span className="tiq-blink absolute -left-[7px] mt-1 h-3 w-3 rounded-full bg-navy" style={{ animationDelay: `${i * 0.15}s` }} />
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-sm font-semibold text-navy-dark">
+              {a === "draft-or-escalate" ? "Drafting Agent or Escalation" : AGENT_LABELS[a] ?? a}
+            </span>
+            <span className="text-xs text-navy">{i === 0 ? "running…" : "waiting"}</span>
+          </div>
         </li>
       ))}
     </ol>
@@ -149,6 +176,27 @@ export default function CasePage() {
   const [recheck, setRecheck] = useState<Grounding | null>(null);
   const [correcting, setCorrecting] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [liveSteps, setLiveSteps] = useState<TraceStep[] | null>(null); // non-null while agents run
+
+  /** Re-run (or first run) of the agents, streamed so each step appears as it finishes. */
+  const rerun = async () => {
+    if (!data) return;
+    setBusy(true);
+    setError(null);
+    setLiveSteps([]);
+    try {
+      await streamTriage(data.id, (e) => {
+        if (e.type === "step") setLiveSteps((s) => [...(s ?? []), e]);
+        if (e.type === "error") setError(e.error);
+      });
+      apply(await api.complaint(data.id));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLiveSteps(null);
+      setBusy(false);
+    }
+  };
 
   const apply = (d: CaseDetail) => {
     setData(d);
@@ -220,8 +268,9 @@ export default function CasePage() {
         <Card>
           <p className="mb-3 text-sm">This complaint has not been triaged yet.</p>
           {can.triage(role) && (
-            <Button onClick={() => act(() => api.triage(data.id))} disabled={busy}>{busy ? "Running agents…" : "Run triage agents"}</Button>
+            <Button onClick={rerun} busy={busy}>{busy ? "Agents running…" : "Run triage agents"}</Button>
           )}
+          {liveSteps && <div className="mt-4 max-w-xl"><Trace steps={liveSteps} running /></div>}
           <p className="mt-4 whitespace-pre-wrap text-sm text-gray-700">{data.narrative}</p>
         </Card>
       ) : (
@@ -364,7 +413,9 @@ export default function CasePage() {
                         <Button onClick={() => act(() => api.close(data.id, role, reason, reply || undefined))} disabled={busy}>Close case</Button>
                       </>
                     )}
-                    <Button variant="secondary" onClick={() => act(() => api.triage(data.id))} disabled={busy}>Re-run agents</Button>
+                    <Button variant="secondary" onClick={rerun} busy={liveSteps !== null} disabled={busy}>
+                      {liveSteps !== null ? "Agents running…" : "Re-run agents"}
+                    </Button>
                   </div>
                 )}
                 {done && (
@@ -378,8 +429,15 @@ export default function CasePage() {
                 <SimilarCases id={data.id} />
               </Card>
             </div>
-            <Card title="Agent trace">
-              <Trace steps={t.trace} />
+            <Card
+              title="Agent trace"
+              right={liveSteps !== null ? (
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-navy" role="status">
+                  <span className="tiq-blink h-2 w-2 rounded-full bg-navy" aria-hidden="true" /> Agents running
+                </span>
+              ) : undefined}
+            >
+              <Trace steps={liveSteps ?? t.trace} running={liveSteps !== null} />
               <p className="text-xs text-muted">
                 Models: {String(t.model_info.fast)} / {String(t.model_info.strong)}
                 {t.total_ms ? ` · ${(t.total_ms / 1000).toFixed(1)}s` : ""}

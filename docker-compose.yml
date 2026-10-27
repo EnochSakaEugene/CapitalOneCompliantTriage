@@ -25,6 +25,9 @@ services:
       - ./data:/data
       # Knowledge Base edits are saved to the repo folder, so they survive rebuilds and can be committed
       - ./backend/app/rag/policies:/app/app/rag/policies
+    # Public DNS servers for internet lookups (Gemini API). Fixes "[Errno -2] Name or service not
+    # known" when Docker Desktop's own DNS stops working; service names like "db" still resolve.
+    dns: [8.8.8.8, 1.1.1.1]
     depends_on:
       db: { condition: service_healthy }
 

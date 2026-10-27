@@ -42,3 +42,14 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .tiq-flow, .tiq-float, .tiq-pulse { animation: none; }
 }
+
+/* "Agents working" indicators: blinking trace bullets and busy buttons. Reduced motion keeps
+   a static highlight so the state is still visible. */
+@keyframes tiq-blink { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.25; transform: scale(0.7); } }
+@keyframes tiq-busy { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+.tiq-blink { animation: tiq-blink 0.9s ease-in-out infinite; }
+.tiq-busy { animation: tiq-busy 1.1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .tiq-blink, .tiq-busy { animation: none; }
+  .tiq-blink { box-shadow: 0 0 0 3px rgba(0, 72, 121, 0.3); }
+}

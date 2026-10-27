@@ -17,11 +17,17 @@ export default function QueuePage() {
   const [busy, setBusy] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [mock, setMock] = useState<boolean | null>(null);
+  const [lastRun, setLastRun] = useState<{ triaged: number; errors: number } | null>(null);
   const live = useLive(() => api.complaints({ status, risk, limit: "100" }), [status, risk]);
   const rows = live.data?.items ?? null;
   const total = live.data?.total ?? 0;
   const error = batchError ?? (rows ? null : live.error);
   const load = live.refresh;
+  useEffect(() => {
+    if (!lastRun) return;
+    const id = window.setTimeout(() => setLastRun(null), 10000);
+    return () => window.clearTimeout(id);
+  }, [lastRun]);
   useEffect(() => {
     api.health().then((h) => setMock(h.mock_llm)).catch(() => {});
   }, []);
@@ -30,7 +36,10 @@ export default function QueuePage() {
     setBusy(true);
     try {
       setBatchError(null);
-      await api.triageBatch(10);
+      setLastRun(null);
+      const r = await api.triageBatch(10);
+      setLastRun({ triaged: r.triaged.length, errors: r.errors.length });
+      if (r.errors.length) setBatchError(`${r.errors.length} complaint(s) failed: ${r.errors[0].error}`);
       await load();
     } catch (e) {
       setBatchError(String(e));
@@ -48,13 +57,24 @@ export default function QueuePage() {
           <div className="flex flex-wrap items-center gap-3">
             <RefreshControl updatedAt={live.updatedAt} loading={live.loading} onRefresh={load} />
             {can.triage(user?.role) && (
-              <Button onClick={runBatch} disabled={busy}>
-                {busy ? "Running agents…" : "Triage next 10 incoming"}
+              <Button onClick={runBatch} busy={busy}>
+                {busy ? "Agents triaging 10 complaints…" : "Triage next 10 incoming"}
               </Button>
             )}
           </div>
         }
       />
+      {busy && (
+        <div className="mb-4 flex items-center gap-2 rounded-md border border-navy/30 bg-navy-light px-3 py-2 text-sm text-navy-dark" role="status">
+          <span className="tiq-blink h-2.5 w-2.5 rounded-full bg-navy" aria-hidden="true" />
+          Agents are working through the next 10 complaints. This usually takes 1–3 minutes; the queue updates when they finish.
+        </div>
+      )}
+      {lastRun && !busy && (
+        <div className="mb-4 rounded-md border border-ok/30 bg-ok-light px-3 py-2 text-sm text-ok" role="status">
+          Done: {lastRun.triaged} complaint{lastRun.triaged === 1 ? "" : "s"} triaged{lastRun.errors ? `, ${lastRun.errors} failed (see error above)` : ""}.
+        </div>
+      )}
       {mock && (
         <div className="mb-4 rounded-md border border-warn/40 bg-warn-light px-3 py-2 text-sm text-warn">
           Mock mode: no Gemini or OpenAI key is set, so rule-based logic stands in for the LLM.

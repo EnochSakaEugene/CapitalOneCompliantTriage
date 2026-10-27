@@ -83,11 +83,14 @@ export function Button({
   onClick,
   variant = "primary",
   disabled,
+  busy = false,
 }: {
   children: ReactNode;
   onClick?: () => void;
   variant?: "primary" | "secondary" | "danger";
   disabled?: boolean;
+  /** Shows a spinner and a slow blink until the work finishes. */
+  busy?: boolean;
 }) {
   const styles = {
     primary: "bg-navy text-white hover:bg-navy-dark",
@@ -97,18 +100,42 @@ export function Button({
   return (
     <button
       onClick={onClick}
-      disabled={disabled}
-      className={`rounded-md px-3.5 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${styles}`}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
+      className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-sm font-medium transition disabled:cursor-not-allowed ${
+        busy ? "tiq-busy cursor-wait" : "disabled:opacity-50"} ${styles}`}
     >
+      {busy && (
+        <svg viewBox="0 0 24 24" className="h-4 w-4 animate-spin" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" fill="none" opacity="0.25" />
+          <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" fill="none" strokeLinecap="round" />
+        </svg>
+      )}
       {children}
     </button>
   );
 }
 
+/** Turns a raw error into a plain-language headline; the raw text stays underneath for debugging. */
+export function explainError(error: string): string {
+  const e = error.toLowerCase();
+  if (e.includes("failed to fetch") || e.includes("networkerror") || e.includes("load failed"))
+    return "Could not reach the TriageIQ back end. Is it running? (docker compose up -d)";
+  if (e.includes("errno -2") || e.includes("name or service not known") || e.includes("getaddrinfo") ||
+      e.includes("connecterror") || e.includes("connection refused") || e.includes("timed out") || e.includes("errno -3"))
+    return "The back end is running but could not reach the AI provider (Gemini). Check your internet or VPN, restart Docker Desktop if it persists, then try again.";
+  if (e.includes("429") || e.includes("resource_exhausted") || e.includes("quota"))
+    return "Gemini rate limit or daily quota reached. Wait a minute (or until the daily reset) and try again.";
+  if (e.startsWith("401")) return "Your session has expired. Please log in again.";
+  if (e.startsWith("403")) return "Your role is not allowed to do this.";
+  if (e.startsWith("404")) return "Not found. It may have been removed.";
+  return "Something went wrong. Try again; if it keeps happening, check the back-end logs (docker compose logs backend).";
+}
+
 export function ErrorBox({ error }: { error: string }) {
   return (
-    <div className="rounded-md border border-alert/40 bg-alert-light p-3 text-sm text-alert">
-      Could not reach the API. Is the back end running? <span className="block text-xs opacity-80">{error}</span>
+    <div className="rounded-md border border-alert/40 bg-alert-light p-3 text-sm text-alert" role="alert">
+      {explainError(error)} <span className="block text-xs opacity-80">{error}</span>
     </div>
   );
 }
