@@ -2,7 +2,7 @@
 import re
 from collections import Counter
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +11,7 @@ from app.audit import log_event
 from app.db import get_db
 from app.models import PolicyChunk, Triage, User
 from app.security import current_user, require_roles
+from app.rag.extract import MAX_BYTES, ExtractError, extract
 from app.rag.retriever import POLICY_DIR, ingest_policies, parse_text, retrieve, split_front_matter
 
 router = APIRouter(prefix="/policies", dependencies=[Depends(current_user)])
@@ -130,6 +131,22 @@ def create_policy(body: NewPolicyIn, db: Session = Depends(get_db),
     log_event(db, f"user:{user.username}", "policy_create", None, filename=filename, chunks=n)
     db.commit()
     return get_policy(filename, db)
+
+
+@router.post("/extract")
+async def extract_document(file: UploadFile = File(...), db: Session = Depends(get_db),
+                           user: User = Depends(require_roles("compliance"))):
+    """Read an uploaded PDF, Word, Markdown or text file and return a policy draft (title and
+    "## " sections) for the editor. Nothing is saved or indexed until the officer clicks Create."""
+    data = await file.read(MAX_BYTES + 1)
+    try:
+        draft = extract(file.filename or "", data)
+    except ExtractError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    log_event(db, f"user:{user.username}", "policy_upload_extracted", None, file=file.filename,
+              bytes=len(data), sections=draft["sections"], injection=draft["injection"].get("detected", False))
+    db.commit()
+    return draft
 
 
 @router.post("/reindex")

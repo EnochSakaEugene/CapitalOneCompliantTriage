@@ -442,6 +442,35 @@ export type StreamEvent =
   | { type: "error"; error: string };
 
 /** POST that reads a Server-Sent Events stream (fetch, so the auth header can be sent). */
+/** What the server read from an uploaded policy document; shown in the editor, not yet saved. */
+export interface PolicyDraft {
+  title: string;
+  body: string;
+  sections: number;
+  pages: number | null;
+  chars: number;
+  source: string;
+  warnings: string[];
+  injection: { detected: boolean; rules: string[] };
+}
+
+/** Upload a PDF, Word, Markdown or text file and get a policy draft back (multipart, so not `request`). */
+export async function extractPolicy(file: File): Promise<PolicyDraft> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_URL}/api/policies/extract`, { method: "POST", headers: authHeaders(), body: form });
+  if (res.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("triageiq:unauthorized"));
+  if (!res.ok) {
+    const text = await res.text();
+    let detail = text;
+    try {
+      detail = JSON.parse(text).detail ?? text;
+    } catch {}
+    throw new Error(res.status === 400 ? String(detail) : `${res.status} ${res.statusText}: ${text}`);
+  }
+  return res.json() as Promise<PolicyDraft>;
+}
+
 export async function streamTriage(id: number, onEvent: (e: StreamEvent) => void): Promise<void> {
   const res = await fetch(`${API_URL}/api/triage/${id}/stream`, { method: "POST", headers: authHeaders() });
   if (res.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("triageiq:unauthorized"));

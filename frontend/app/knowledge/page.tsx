@@ -1,10 +1,10 @@
 "use client";
 // Knowledge Base: the policy documents the Policy Research Agent searches (RAG).
 // Browse them, test retrieval, edit or add a policy, and rebuild the index.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRole } from "@/components/role";
 import { Button, Card, ErrorBox, Loading, PageHeader, RefreshControl } from "@/components/ui";
-import { api, type Citation, type PolicyDetail, type PolicySummary } from "@/lib/api";
+import { api, extractPolicy, type Citation, type PolicyDetail, type PolicyDraft, type PolicySummary } from "@/lib/api";
 import { useLive } from "@/lib/useLive";
 import { can } from "@/lib/access";
 
@@ -178,7 +178,28 @@ export default function KnowledgePage() {
   const [mode, setMode] = useState<"view" | "edit" | "new">("view");
   const [reindexing, setReindexing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [draft, setDraft] = useState<PolicyDraft | null>(null); // text read from an uploaded file
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const docs = live.data?.documents ?? null;
+
+  /** Read an uploaded document into the New policy editor for review; nothing is saved yet. */
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    setUploadError(null);
+    setNotice(null);
+    try {
+      setDraft(await extractPolicy(file));
+      setMode("new");
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = ""; // allow re-uploading the same file
+    }
+  };
 
   useEffect(() => {
     if (!selected && docs?.length) setSelected(docs[0].filename);
@@ -206,6 +227,7 @@ export default function KnowledgePage() {
 
   const onSaved = async (d: PolicyDetail) => {
     setMode("view");
+    setDraft(null);
     setSelected(d.filename);
     setDetail(d);
     setNotice(`Saved and indexed ${d.sections.length} sections of “${d.title}”.`);
@@ -229,7 +251,17 @@ export default function KnowledgePage() {
                 <Button variant="secondary" onClick={reindex} disabled={reindexing}>
                   {reindexing ? "Re-indexing…" : "Rebuild index"}
                 </Button>
-                <Button onClick={() => { setMode("new"); setNotice(null); }}>New policy</Button>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".pdf,.docx,.md,.markdown,.txt,application/pdf,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  className="hidden"
+                  onChange={(e) => upload(e.target.files?.[0])}
+                />
+                <Button variant="secondary" onClick={() => fileInput.current?.click()} busy={uploading}>
+                  {uploading ? "Reading document…" : "Upload document"}
+                </Button>
+                <Button onClick={() => { setDraft(null); setMode("new"); setNotice(null); }}>New policy</Button>
               </>
             )}
           </div>
@@ -251,6 +283,11 @@ export default function KnowledgePage() {
         </Card>
       </div>
 
+      {uploadError && (
+        <div className="mb-4 rounded-md border border-alert/40 bg-alert-light px-3 py-2 text-sm text-alert" role="alert">
+          Could not add that document: {uploadError}
+        </div>
+      )}
       {notice && (
         <div className="mb-4 rounded-md border border-navy/20 bg-navy-light px-3 py-2 text-sm text-navy">{notice}</div>
       )}
@@ -287,12 +324,26 @@ export default function KnowledgePage() {
 
         <div className="xl:col-span-3">
           {mode === "new" ? (
-            <Card title="New policy">
+            <Card title={draft ? `New policy from ${draft.source}` : "New policy"}>
+              {draft && (
+                <div className="mb-3 space-y-2 text-sm">
+                  <div className="rounded-md border border-navy/20 bg-navy-light px-3 py-2 text-navy">
+                    Read {draft.pages ? `${draft.pages} page${draft.pages === 1 ? "" : "s"}, ` : ""}
+                    {draft.chars.toLocaleString()} characters into {draft.sections} section{draft.sections === 1 ? "" : "s"}.
+                    Nothing is saved yet: check the text, make each &quot;## &quot; heading describe its topic, add
+                    the source URL, then click Create and index.
+                  </div>
+                  {draft.warnings.map((w) => (
+                    <div key={w} className="rounded-md border border-warn/40 bg-warn-light px-3 py-2 text-warn">{w}</div>
+                  ))}
+                </div>
+              )}
               <Editor
-                initial={{ title: "", url: "", body: NEW_TEMPLATE }}
+                key={draft ? `${draft.source}-${draft.chars}` : "blank"}
+                initial={draft ? { title: draft.title, url: "", body: draft.body } : { title: "", url: "", body: NEW_TEMPLATE }}
                 isNew
                 onSaved={onSaved}
-                onCancel={() => setMode("view")}
+                onCancel={() => { setDraft(null); setMode("view"); }}
               />
             </Card>
           ) : !detail ? (
