@@ -285,3 +285,20 @@ def test_compliance_review_for_one_escalated_case(client):
     assert closed["status"] == "closed" and closed["triage"]["final_reply"] == edited
     assert 0 < closed["triage"]["edit_ratio"] < 0.2
     assert client.post(f"/api/cases/{cid}/compliance-review").status_code == 400  # closed cases are final
+
+
+def test_open_and_closed_views(client):
+    """Finished cases leave the open queue and appear in the Closed tab, most recent first."""
+    opened = client.get("/api/complaints?view=open&limit=100").json()
+    closed = client.get("/api/complaints?view=closed&limit=100").json()
+    everything = client.get("/api/complaints?limit=100").json()
+    assert opened["total"] + closed["total"] == everything["total"]
+    assert all(r["status"] not in ("approved", "closed") for r in opened["items"])
+    assert closed["total"] >= 1 and all(r["status"] in ("approved", "closed") for r in closed["items"])
+    stamps = [r["reviewed_at"] or "" for r in closed["items"]]
+    assert stamps == sorted(stamps, reverse=True) and closed["items"][0]["reviewer"]
+    # With no view, finished cases sort after every open one.
+    statuses = [r["status"] for r in everything["items"]]
+    first_done = next(i for i, s in enumerate(statuses) if s in ("approved", "closed"))
+    assert all(s in ("approved", "closed") for s in statuses[first_done:])
+    assert client.get("/api/complaints?view=bogus").status_code == 422

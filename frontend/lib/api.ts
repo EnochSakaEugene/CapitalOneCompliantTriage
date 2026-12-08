@@ -28,6 +28,8 @@ export interface QueueRow {
   source?: string;
   language?: string | null;
   grounding_score?: number | null;
+  reviewer?: string | null;
+  reviewed_at?: string | null;
 }
 
 export interface Grounding {

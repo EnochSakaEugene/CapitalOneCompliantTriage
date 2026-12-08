@@ -59,16 +59,26 @@ def health(db: Session = Depends(get_db)):
     }
 
 
+DONE_STATUSES = ("approved", "closed")
+
+
 @router.get("/complaints")
 def list_complaints(
     status: str | None = None,
     risk: str | None = None,
     product: str | None = None,
+    view: str | None = Query(None, pattern="^(open|closed)$"),
     limit: int = Query(50, le=500),
     offset: int = 0,
     db: Session = Depends(get_db),
 ):
+    """view=open: still needs work (new, awaiting review, escalated), most urgent first.
+    view=closed: approved or closed, most recently finished first. No view: everything."""
     q = select(Complaint).options(selectinload(Complaint.triage)).outerjoin(Triage)
+    if view == "open":
+        q = q.where(Complaint.status.not_in(DONE_STATUSES))
+    elif view == "closed":
+        q = q.where(Complaint.status.in_(DONE_STATUSES))
     if status:
         q = q.where(Complaint.status == status)
     if risk:
@@ -76,9 +86,14 @@ def list_complaints(
     if product:
         q = q.where(Triage.pred_product == product)
     total = db.scalar(select(func.count()).select_from(q.subquery()))
-    # Most urgent first: high risk, then earliest deadline; untriaged last.
-    risk_order = case({"high": 0, "medium": 1, "low": 2}, value=Triage.risk_level, else_=3)
-    q = q.order_by(risk_order, Triage.deadline.asc().nulls_last(), Complaint.id).limit(limit).offset(offset)
+    if view == "closed":
+        q = q.order_by(Triage.reviewed_at.desc().nulls_last(), Complaint.id.desc())
+    else:
+        # Most urgent first: open work before finished cases, then high risk, then earliest deadline.
+        done_last = case((Complaint.status.in_(DONE_STATUSES), 1), else_=0)
+        risk_order = case({"high": 0, "medium": 1, "low": 2}, value=Triage.risk_level, else_=3)
+        q = q.order_by(done_last, risk_order, Triage.deadline.asc().nulls_last(), Complaint.id)
+    q = q.limit(limit).offset(offset)
     return {"total": total, "items": [complaint_row(c) for c in db.scalars(q).all()]}
 
 

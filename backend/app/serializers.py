@@ -63,6 +63,8 @@ def complaint_row(c: Complaint) -> dict:
         "source": c.source or "cfpb",
         "language": (t.language or "en") if t else None,
         "grounding_score": (t.grounding or {}).get("score") if t else None,
+        "reviewer": t.reviewer if t else None,
+        "reviewed_at": t.reviewed_at.isoformat(timespec="minutes") if t and t.reviewed_at else None,
     }
 
 

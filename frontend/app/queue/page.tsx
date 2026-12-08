@@ -1,18 +1,28 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QueueTable } from "@/components/queue-table";
-import { Button, Card, ErrorBox, Loading, PageHeader, RefreshControl } from "@/components/ui";
+import { Button, Card, ErrorBox, Loading, PageHeader, RefreshControl, Tabs, useTabParam } from "@/components/ui";
 import { api, type BatchJob } from "@/lib/api";
 import { useLive } from "@/lib/useLive";
 import { can } from "@/lib/access";
 import { useAuth } from "@/lib/auth";
 
-const STATUSES = ["", "new", "awaiting_review", "escalated", "approved", "closed"];
+const VIEWS = ["open", "closed"] as const;
+type View = (typeof VIEWS)[number];
+const STATUSES: Record<View, string[]> = {
+  open: ["", "new", "awaiting_review", "escalated"],
+  closed: ["", "approved", "closed"],
+};
 const RISKS = ["", "high", "medium", "low"];
 
 export default function QueuePage() {
   const { user } = useAuth();
+  const [view, setViewRaw] = useTabParam<View>(VIEWS, "open");
   const [status, setStatus] = useState("");
+  const setView = (v: View) => {
+    setViewRaw(v);
+    setStatus(""); // statuses differ between the tabs
+  };
   const [risk, setRisk] = useState("");
   const [starting, setStarting] = useState(false);
   const [job, setJob] = useState<BatchJob | null>(null);
@@ -20,9 +30,18 @@ export default function QueuePage() {
   const [mock, setMock] = useState<boolean | null>(null);
   const [lastRun, setLastRun] = useState<{ triaged: number; errors: number } | null>(null);
   const [stopped, setStopped] = useState<BatchJob | null>(null);
-  const live = useLive(() => api.complaints({ status, risk, limit: "100" }), [status, risk]);
+  // Finished cases (approved or closed) leave the open queue and live in the Closed tab.
+  const live = useLive(async () => {
+    const other: View = view === "open" ? "closed" : "open";
+    const [list, otherCount] = await Promise.all([
+      api.complaints({ view, status, risk, limit: "100" }),
+      api.complaints({ view: other, risk, limit: "1" }),
+    ]);
+    return { ...list, counts: { [view]: list.total, [other]: otherCount.total } as Record<View, number> };
+  }, [view, status, risk]);
   const rows = live.data?.items ?? null;
   const total = live.data?.total ?? 0;
+  const counts = live.data?.counts;
   const error = rows ? null : live.error; // a batch problem is shown above the table, never instead of it
   const load = live.refresh;
   const running = job?.status === "running";
@@ -191,9 +210,9 @@ export default function QueuePage() {
       <Card
         right={
           <div className="flex items-center gap-3 text-sm">
-            <span className="text-muted">{total} complaints</span>
+            <span className="text-muted">{total} {view === "open" ? "open" : "closed"}</span>
             <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded border border-line px-2 py-1">
-              {STATUSES.map((s) => (
+              {STATUSES[view].map((s) => (
                 <option key={s} value={s}>
                   {s ? s.replace("_", " ") : "All statuses"}
                 </option>
@@ -209,7 +228,26 @@ export default function QueuePage() {
           </div>
         }
       >
-        {error ? <ErrorBox error={error} /> : rows ? <QueueTable rows={rows} /> : <Loading />}
+        <Tabs
+          label="Case views"
+          value={view}
+          onChange={setView}
+          tabs={[
+            { id: "open", label: "Open", count: counts?.open },
+            { id: "closed", label: "Closed", count: counts?.closed },
+          ]}
+        />
+        {error ? (
+          <ErrorBox error={error} />
+        ) : rows ? (
+          <QueueTable
+            rows={rows}
+            closed={view === "closed"}
+            empty={view === "closed" ? "No closed cases yet. Approved and closed cases appear here." : undefined}
+          />
+        ) : (
+          <Loading />
+        )}
       </Card>
     </>
   );

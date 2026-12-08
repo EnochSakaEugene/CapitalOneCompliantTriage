@@ -1,6 +1,6 @@
 "use client";
 // Small shared UI pieces: badges, cards, page header, loading/error states.
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Risk } from "@/lib/api";
 
 export function RiskBadge({ level }: { level: Risk | null }) {
@@ -163,4 +163,61 @@ export function RefreshControl({
       </Button>
     </div>
   );
+}
+
+/** Tabs for switching a list between views, e.g. Open and Closed cases. */
+export function Tabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  label,
+}: {
+  tabs: { id: T; label: string; count?: number | null }[];
+  value: T;
+  onChange: (id: T) => void;
+  label: string;
+}) {
+  return (
+    <div role="tablist" aria-label={label} className="mb-3 flex gap-1 border-b border-line print:hidden">
+      {tabs.map((t) => {
+        const active = t.id === value;
+        return (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(t.id)}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${
+              active ? "border-navy text-navy" : "border-transparent text-muted hover:text-navy-dark"
+            }`}
+          >
+            {t.label}
+            {t.count != null && (
+              <span className={`ml-2 rounded-full px-2 py-0.5 text-xs ${active ? "bg-navy-light text-navy" : "bg-gray-100 text-muted"}`}>
+                {t.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Keeps a tab choice in the address bar (?tab=closed) so Back from a case returns to the same tab. */
+export function useTabParam<T extends string>(allowed: readonly T[], fallback: T): [T, (t: T) => void] {
+  const [tab, setTab] = useState<T>(fallback);
+  useEffect(() => {
+    const v = new URLSearchParams(window.location.search).get("tab") as T | null;
+    if (v && allowed.includes(v)) setTab(v);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const change = (t: T) => {
+    setTab(t);
+    const url = new URL(window.location.href);
+    if (t === fallback) url.searchParams.delete("tab");
+    else url.searchParams.set("tab", t);
+    window.history.replaceState(null, "", url.toString());
+  };
+  return [tab, change];
 }
