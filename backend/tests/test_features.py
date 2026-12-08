@@ -167,3 +167,29 @@ def test_retrieval_falls_back_to_keywords_when_embedding_fails(client, monkeypat
             retriever.retrieve(db, "billing error", allow_fallback=False)
     finally:
         db.close()
+
+
+def test_background_batch_keeps_running_and_reports_progress(client):
+    """The web app's batch: starts at once, never runs twice, and reports progress until done."""
+    import time
+
+    with engine.begin() as conn:  # put two complaints back in the incoming queue
+        conn.execute(text("DELETE FROM triage WHERE complaint_id IN (900000006, 900000008)"))
+        conn.execute(text("UPDATE complaints SET status='new' WHERE id IN (900000006, 900000008)"))
+    job = client.post("/api/triage-batch/start?limit=10").json()
+    assert job["started_now"] and job["total"] == 2 and job["started_by"] == "test-admin"
+    again = client.post("/api/triage-batch/start?limit=10").json()
+    if again["status"] == "running":  # a second click joins the running batch instead of starting another
+        assert again["id"] == job["id"] and not again["started_now"]
+    for _ in range(100):
+        cur = client.get("/api/triage-batch/current").json()
+        if cur["id"] == job["id"] and cur["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert cur["status"] == "done" and cur["done"] == 2 and cur["failed"] == 0 and cur["in_progress"] == []
+    assert sorted(cur["triaged"]) == [900000006, 900000008] and cur["finished_at"]
+    for cid in (900000006, 900000008):
+        assert client.get(f"/api/complaints/{cid}").json()["triage"] is not None
+    # Nothing left to triage: the job finishes immediately with total 0.
+    empty = client.post("/api/triage-batch/start?limit=10").json()
+    assert empty["total"] == 0 and empty["status"] == "done"

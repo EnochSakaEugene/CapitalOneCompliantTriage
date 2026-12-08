@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app import jobs
 from app.agents.graph import load_taxonomy, run_triage
 from app.agents.verify import check as verify_draft
 from app.llm import model_name
@@ -99,20 +100,25 @@ def triage_one(complaint_id: int, db: Session = Depends(get_db), _: User = Depen
 @router.post("/triage-batch")
 def triage_batch(limit: int = Query(10, le=200), db: Session = Depends(get_db),
                  _: User = Depends(require_roles("analyst", "compliance"))):
-    """Triage the next N untriaged complaints from the test split (the 'incoming' queue)."""
-    ids = db.scalars(
-        select(Complaint.id).outerjoin(Triage).where(Triage.id.is_(None), Complaint.split == "test")
-        .order_by(Complaint.date_received.desc()).limit(limit)
-    ).all()
-    done, errors = [], []
-    for cid in ids:
-        try:
-            run_triage(db, _get(db, cid))
-            done.append(cid)
-        except Exception as exc:  # keep going; record the failure
-            db.rollback()
-            errors.append({"id": cid, "error": str(exc)[:300]})
+    """Triage the next N untriaged complaints from the test split (the 'incoming' queue) and wait
+    for the result. Used by scripts and tests; the web app uses /triage-batch/start instead."""
+    done, errors = jobs.run_parallel(jobs.incoming_ids(db, limit))
     return {"triaged": done, "errors": errors}
+
+
+@router.post("/triage-batch/start")
+def triage_batch_start(limit: int = Query(10, ge=1, le=200),
+                       user: User = Depends(require_roles("analyst", "compliance"))):
+    """Start triaging the next N incoming complaints in the background and return at once.
+    If a batch is already running, that batch is returned instead of starting a second one."""
+    job, started = jobs.start(limit, user.username)
+    return {**job, "started_now": started}
+
+
+@router.get("/triage-batch/current")
+def triage_batch_current():
+    """The running batch with its progress, or the most recent finished one (null if none yet)."""
+    return jobs.current()
 
 
 @router.post("/cases/{complaint_id}/approve")

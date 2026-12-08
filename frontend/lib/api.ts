@@ -456,6 +456,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** A background "Triage next N" batch; it keeps running on the server if the page is left. */
+export type BatchJob = {
+  id: string;
+  status: "running" | "done" | "failed";
+  total: number;
+  done: number;
+  failed: number;
+  ids: number[];
+  triaged: number[];
+  errors: { id: number | null; error: string }[];
+  in_progress: number[];
+  started_by: string;
+  started_at: string;
+  finished_at: string | null;
+};
+
 export const api = {
   health: () => request<{ status: string; mock_llm: boolean; complaints: number; policy_chunks: number }>("/health"),
   complaints: (params: Record<string, string | undefined> = {}) => {
@@ -468,6 +484,9 @@ export const api = {
     request<{ triaged: number[]; errors: { id: number; error: string }[] }>(`/triage-batch?limit=${limit}`, {
       method: "POST",
     }),
+  startTriageBatch: (limit = 10) =>
+    request<BatchJob & { started_now: boolean }>(`/triage-batch/start?limit=${limit}`, { method: "POST" }),
+  currentTriageBatch: () => request<BatchJob | null>("/triage-batch/current"),
   approve: (id: number, reviewer: string, final_reply: string) =>
     request<CaseDetail>(`/cases/${id}/approve`, { method: "POST", body: JSON.stringify({ reviewer, final_reply }) }),
   escalate: (id: number, reviewer: string, reason: string) =>

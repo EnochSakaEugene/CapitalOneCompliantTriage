@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { QueueTable } from "@/components/queue-table";
 import { Button, Card, ErrorBox, Loading, PageHeader, RefreshControl } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, type BatchJob } from "@/lib/api";
 import { useLive } from "@/lib/useLive";
 import { can } from "@/lib/access";
 import { useAuth } from "@/lib/auth";
@@ -14,7 +14,8 @@ export default function QueuePage() {
   const { user } = useAuth();
   const [status, setStatus] = useState("");
   const [risk, setRisk] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [job, setJob] = useState<BatchJob | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [mock, setMock] = useState<boolean | null>(null);
   const [lastRun, setLastRun] = useState<{ triaged: number; errors: number } | null>(null);
@@ -23,6 +24,47 @@ export default function QueuePage() {
   const total = live.data?.total ?? 0;
   const error = batchError ?? (rows ? null : live.error);
   const load = live.refresh;
+  const running = job?.status === "running";
+  const busy = starting || running;
+  // The batch runs on the server, so leaving this page does not stop it. On every visit we ask
+  // the server whether one is running and follow it until it finishes.
+  const watching = useRef<string | null>(null); // id of a running batch this visit has seen
+  const lastDone = useRef(0);
+
+  const follow = useCallback(
+    (j: BatchJob | null) => {
+      setJob(j);
+      if (!j) return;
+      if (j.status === "running") {
+        if (watching.current !== j.id) {
+          watching.current = j.id;
+          lastDone.current = j.done + j.failed;
+        }
+        if (j.done + j.failed > lastDone.current) {
+          lastDone.current = j.done + j.failed;
+          load(); // show cases in the queue as they finish
+        }
+      } else if (watching.current === j.id) {
+        watching.current = null; // it finished while this page was open
+        setLastRun({ triaged: j.done, errors: j.failed });
+        const failed = j.errors.filter((e) => e.error);
+        if (failed.length) setBatchError(`${failed.length} complaint(s) failed: ${failed[0].error}`);
+        load();
+      }
+    },
+    [load],
+  );
+
+  useEffect(() => {
+    api.currentTriageBatch().then(follow).catch(() => {});
+  }, [follow]);
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      api.currentTriageBatch().then(follow).catch(() => {}); // a missed poll is retried 2 s later
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [running, follow]);
   useEffect(() => {
     if (!lastRun) return;
     const id = window.setTimeout(() => setLastRun(null), 10000);
@@ -33,20 +75,26 @@ export default function QueuePage() {
   }, []);
 
   const runBatch = async () => {
-    setBusy(true);
+    setStarting(true);
     try {
       setBatchError(null);
       setLastRun(null);
-      const r = await api.triageBatch(10);
-      setLastRun({ triaged: r.triaged.length, errors: r.errors.length });
-      if (r.errors.length) setBatchError(`${r.errors.length} complaint(s) failed: ${r.errors[0].error}`);
-      await load();
+      const j = await api.startTriageBatch(10);
+      if (j.total === 0) {
+        setJob(j);
+        setLastRun({ triaged: 0, errors: 0 });
+      } else {
+        follow(j);
+      }
     } catch (e) {
       setBatchError(String(e));
     } finally {
-      setBusy(false);
+      setStarting(false);
     }
   };
+
+  const finished = job ? job.done + job.failed : 0;
+  const pct = job && job.total ? Math.round((finished / job.total) * 100) : 0;
 
   return (
     <>
@@ -58,21 +106,44 @@ export default function QueuePage() {
             <RefreshControl updatedAt={live.updatedAt} loading={live.loading} onRefresh={load} />
             {can.triage(user?.role) && (
               <Button onClick={runBatch} busy={busy}>
-                {busy ? "Agents triaging 10 complaints…" : "Triage next 10 incoming"}
+                {running && job
+                  ? `Agents triaging… ${finished} of ${job.total} done`
+                  : starting
+                    ? "Starting agents…"
+                    : "Triage next 10 incoming"}
               </Button>
             )}
           </div>
         }
       />
-      {busy && (
-        <div className="mb-4 flex items-center gap-2 rounded-md border border-navy/30 bg-navy-light px-3 py-2 text-sm text-navy-dark" role="status">
-          <span className="tiq-blink h-2.5 w-2.5 rounded-full bg-navy" aria-hidden="true" />
-          Agents are working through the next 10 complaints. This usually takes 1–3 minutes; the queue updates when they finish.
+      {running && job && (
+        <div className="mb-4 rounded-md border border-navy/30 bg-navy-light px-3 py-2 text-sm text-navy-dark" role="status" aria-live="polite">
+          <div className="flex items-center gap-2">
+            <span className="tiq-blink h-2.5 w-2.5 rounded-full bg-navy" aria-hidden="true" />
+            <span>
+              Agents are triaging {job.total} complaint{job.total === 1 ? "" : "s"} (started by {job.started_by}):{" "}
+              <strong>{finished} of {job.total} done</strong>
+              {job.failed ? `, ${job.failed} failed` : ""}. You can leave this page; the batch keeps running and
+              this bar picks up where it is when you come back.
+            </span>
+          </div>
+          <div
+            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/70"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={job.total}
+            aria-valuenow={finished}
+            aria-label="Batch progress"
+          >
+            <div className="h-full rounded-full bg-navy transition-all duration-500" style={{ width: `${pct}%` }} />
+          </div>
         </div>
       )}
       {lastRun && !busy && (
         <div className="mb-4 rounded-md border border-ok/30 bg-ok-light px-3 py-2 text-sm text-ok" role="status">
-          Done: {lastRun.triaged} complaint{lastRun.triaged === 1 ? "" : "s"} triaged{lastRun.errors ? `, ${lastRun.errors} failed (see error above)` : ""}.
+          {lastRun.triaged === 0 && lastRun.errors === 0
+            ? "No incoming complaints are waiting to be triaged."
+            : `Done: ${lastRun.triaged} complaint${lastRun.triaged === 1 ? "" : "s"} triaged${lastRun.errors ? `, ${lastRun.errors} failed (see error above)` : ""}.`}
         </div>
       )}
       {mock && (

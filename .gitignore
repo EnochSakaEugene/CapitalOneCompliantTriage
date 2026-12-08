@@ -10,3 +10,5 @@ node_modules/
 # Raw CFPB downloads are large; keep them out of git
 data/*.csv
 data/*.zip
+# Database exports (contain user accounts and data); share them privately, never commit
+*.dump
