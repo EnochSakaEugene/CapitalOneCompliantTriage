@@ -17,13 +17,14 @@ from __future__ import annotations
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable
 
 from sqlalchemy import select
 
 from app.agents.graph import run_triage
 from app.db import SessionLocal
+from app.llm import is_rate_limit
 from app.models import Complaint, Triage
 
 WORKERS = 3
@@ -54,11 +55,22 @@ def _triage_one(cid: int) -> None:
 
 def run_parallel(ids: list[int], on_start: Callable[[int], None] | None = None,
                  on_progress: Callable[[int, str | None], None] | None = None,
-                 workers: int = WORKERS) -> tuple[list[int], list[dict]]:
-    """Triage `ids` with a small thread pool. Returns (done ids, errors); one failure never stops the rest."""
+                 workers: int = WORKERS) -> tuple[list[int], list[dict], dict]:
+    """Triage `ids` with a small thread pool. Returns (done ids, errors, stop).
+
+    One ordinary failure never stops the rest. A quota failure does: once Gemini refuses a call
+    even after waiting and retrying (see app.llm.with_rate_limit_retry), every later complaint
+    would fail the same way, so the batch stops and leaves them untriaged in the queue.
+    `stop` is {} or {"reason": ..., "daily": bool, "skipped": n}."""
     done, errors = [], []
+    halt = threading.Event()
+    stop: dict = {}
 
     def work(cid: int):
+        if halt.is_set():
+            with _lock:
+                stop["skipped"] = stop.get("skipped", 0) + 1
+            return
         if on_start:
             on_start(cid)
         try:
@@ -66,6 +78,12 @@ def run_parallel(ids: list[int], on_start: Callable[[int], None] | None = None,
             err = None
         except Exception as exc:  # keep going; record the failure
             err = str(exc)[:300]
+            if is_rate_limit(exc):
+                halt.set()
+                with _lock:
+                    if "reason" not in stop:
+                        stop["reason"] = str(exc)[:300]
+                        stop["daily"] = bool(getattr(exc, "daily", False))
         with _lock:
             (errors.append({"id": cid, "error": err}) if err else done.append(cid))
         if on_progress:
@@ -75,7 +93,9 @@ def run_parallel(ids: list[int], on_start: Callable[[int], None] | None = None,
         list(pool.map(work, ids))
     order = {cid: i for i, cid in enumerate(ids)}
     done.sort(key=order.get)
-    return done, errors
+    if stop:
+        stop.setdefault("skipped", 0)
+    return done, errors, stop
 
 
 def _public(job: dict) -> dict:
@@ -105,10 +125,11 @@ def start(limit: int, started_by: str) -> tuple[dict, bool]:
                 return _public(_jobs[jid]), False
         with SessionLocal() as db:
             ids = incoming_ids(db, limit)
-        now = datetime.now().isoformat(timespec="seconds")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         job = {"id": uuid.uuid4().hex[:12], "status": "running" if ids else "done", "total": len(ids),
                "done": 0, "failed": 0, "ids": ids, "triaged": [], "errors": [], "in_progress": [],
-               "started_by": started_by, "started_at": now, "finished_at": None if ids else now}
+               "started_by": started_by, "started_at": now, "finished_at": None if ids else now,
+               "stopped_reason": None, "stopped_daily": False, "skipped": 0}
         _jobs[job["id"]] = job
         _order.insert(0, job["id"])
         for old in _order[_KEEP:]:
@@ -139,8 +160,13 @@ def _run(job_id: str) -> None:
             job["in_progress"].append(cid)
 
     try:
-        run_parallel(job["ids"], on_start=started, on_progress=progress)
-        status = "done"
+        _, _, stop = run_parallel(job["ids"], on_start=started, on_progress=progress, workers=WORKERS)
+        status = "stopped" if stop else "done"
+        if stop:
+            with _lock:
+                job["stopped_reason"] = stop["reason"]
+                job["stopped_daily"] = stop["daily"]
+                job["skipped"] = stop["skipped"]
     except Exception as exc:  # pragma: no cover - unexpected crash of the runner itself
         with _lock:
             job["errors"].append({"id": None, "error": str(exc)[:300]})
@@ -148,4 +174,4 @@ def _run(job_id: str) -> None:
     with _lock:
         job["status"] = status
         job["in_progress"] = []
-        job["finished_at"] = datetime.now().isoformat(timespec="seconds")
+        job["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

@@ -193,3 +193,74 @@ def test_background_batch_keeps_running_and_reports_progress(client):
     # Nothing left to triage: the job finishes immediately with total 0.
     empty = client.post("/api/triage-batch/start?limit=10").json()
     assert empty["total"] == 0 and empty["status"] == "done"
+
+
+def test_rate_limit_retry_and_daily_quota():
+    from app.llm import QuotaExceeded, with_rate_limit_retry
+
+    waits, calls = [], {"n": 0}
+
+    def flaky():  # per-minute limit twice, then success
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError("429 RESOURCE_EXHAUSTED ... 'retryDelay': '7s'")
+        return "ok"
+
+    assert with_rate_limit_retry(flaky, sleep=waits.append) == "ok" and waits == [8.0, 8.0]
+
+    def daily():
+        raise RuntimeError("429 RESOURCE_EXHAUSTED quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+
+    waits.clear()
+    with pytest.raises(QuotaExceeded) as info:
+        with_rate_limit_retry(daily, sleep=waits.append)
+    assert info.value.daily and waits == []  # a daily quota is not worth waiting for
+
+    def always_429():
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    waits.clear()
+    with pytest.raises(QuotaExceeded) as info:
+        with_rate_limit_retry(always_429, sleep=waits.append)
+    assert not info.value.daily and waits == [5, 10, 20]
+
+    def other():
+        raise ValueError("400 bad request")
+
+    with pytest.raises(ValueError):  # ordinary errors are not retried or rewrapped
+        with_rate_limit_retry(other, sleep=waits.append)
+
+
+def test_batch_stops_early_when_quota_runs_out(client, monkeypatch):
+    import time
+
+    from app import jobs
+    from app.llm import QuotaExceeded
+
+    ids = [900000001, 900000002, 900000006, 900000008]
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM triage WHERE complaint_id IN (900000001, 900000002, 900000006, 900000008)"))
+        conn.execute(text("UPDATE complaints SET status='new' WHERE id IN (900000001, 900000002, 900000006, 900000008)"))
+    real = jobs._triage_one
+
+    def quota_after_first(cid):
+        if cid != ids[0]:
+            time.sleep(0.05)
+            raise QuotaExceeded("Gemini daily quota reached for this model.", daily=True)
+        real(cid)
+
+    monkeypatch.setattr(jobs, "_triage_one", quota_after_first)
+    monkeypatch.setattr(jobs, "WORKERS", 1)  # deterministic order
+    done, errors, stop = jobs.run_parallel(ids, workers=1)
+    assert done == [ids[0]] and len(errors) == 1 and stop["skipped"] == 2 and "daily quota" in stop["reason"]
+
+    job = client.post("/api/triage-batch/start?limit=10").json()
+    for _ in range(100):
+        cur = client.get("/api/triage-batch/current").json()
+        if cur["id"] == job["id"] and cur["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert cur["status"] == "stopped" and "daily quota" in cur["stopped_reason"] and cur["stopped_daily"]
+    assert cur["failed"] == 1 and cur["skipped"] == cur["total"] - 1
+    monkeypatch.setattr(jobs, "_triage_one", real)
+    client.post("/api/triage-batch?limit=20")  # leave the data fully triaged for later tests

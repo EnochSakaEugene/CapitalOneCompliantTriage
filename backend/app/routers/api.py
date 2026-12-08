@@ -102,8 +102,8 @@ def triage_batch(limit: int = Query(10, le=200), db: Session = Depends(get_db),
                  _: User = Depends(require_roles("analyst", "compliance"))):
     """Triage the next N untriaged complaints from the test split (the 'incoming' queue) and wait
     for the result. Used by scripts and tests; the web app uses /triage-batch/start instead."""
-    done, errors = jobs.run_parallel(jobs.incoming_ids(db, limit))
-    return {"triaged": done, "errors": errors}
+    done, errors, stop = jobs.run_parallel(jobs.incoming_ids(db, limit))
+    return {"triaged": done, "errors": errors, "stopped_reason": stop.get("reason"), "skipped": stop.get("skipped", 0)}
 
 
 @router.post("/triage-batch/start")

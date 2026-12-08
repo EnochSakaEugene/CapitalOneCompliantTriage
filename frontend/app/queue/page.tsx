@@ -19,10 +19,11 @@ export default function QueuePage() {
   const [batchError, setBatchError] = useState<string | null>(null);
   const [mock, setMock] = useState<boolean | null>(null);
   const [lastRun, setLastRun] = useState<{ triaged: number; errors: number } | null>(null);
+  const [stopped, setStopped] = useState<BatchJob | null>(null);
   const live = useLive(() => api.complaints({ status, risk, limit: "100" }), [status, risk]);
   const rows = live.data?.items ?? null;
   const total = live.data?.total ?? 0;
-  const error = batchError ?? (rows ? null : live.error);
+  const error = rows ? null : live.error; // a batch problem is shown above the table, never instead of it
   const load = live.refresh;
   const running = job?.status === "running";
   const busy = starting || running;
@@ -46,9 +47,13 @@ export default function QueuePage() {
         }
       } else if (watching.current === j.id) {
         watching.current = null; // it finished while this page was open
-        setLastRun({ triaged: j.done, errors: j.failed });
-        const failed = j.errors.filter((e) => e.error);
-        if (failed.length) setBatchError(`${failed.length} complaint(s) failed: ${failed[0].error}`);
+        if (j.status === "stopped") {
+          setStopped(j);
+        } else {
+          setLastRun({ triaged: j.done, errors: j.failed });
+          const failed = j.errors.filter((e) => e.error);
+          if (failed.length) setBatchError(`${failed.length} complaint(s) failed: ${failed[0].error}`);
+        }
         load();
       }
     },
@@ -56,7 +61,15 @@ export default function QueuePage() {
   );
 
   useEffect(() => {
-    api.currentTriageBatch().then(follow).catch(() => {});
+    api
+      .currentTriageBatch()
+      .then((j) => {
+        follow(j);
+        // A batch that stopped on quota while you were on another page: still tell you, for 10 minutes.
+        const age = j?.finished_at ? Date.now() - new Date(j.finished_at).getTime() : Infinity;
+        if (j?.status === "stopped" && age < 10 * 60 * 1000) setStopped(j);
+      })
+      .catch(() => {});
   }, [follow]);
   useEffect(() => {
     if (!running) return;
@@ -79,6 +92,7 @@ export default function QueuePage() {
     try {
       setBatchError(null);
       setLastRun(null);
+      setStopped(null);
       const j = await api.startTriageBatch(10);
       if (j.total === 0) {
         setJob(j);
@@ -137,6 +151,29 @@ export default function QueuePage() {
           >
             <div className="h-full rounded-full bg-navy transition-all duration-500" style={{ width: `${pct}%` }} />
           </div>
+        </div>
+      )}
+      {stopped && !busy && (
+        <div className="mb-4 rounded-md border border-warn/40 bg-warn-light px-3 py-2 text-sm text-warn" role="alert">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <strong>Batch stopped early: Gemini quota reached.</strong> {stopped.done} complaint
+              {stopped.done === 1 ? "" : "s"} triaged; {stopped.total - stopped.done} left in the incoming queue
+              {" "}(they are picked up by the next batch, nothing was lost).{" "}
+              {stopped.stopped_daily
+                ? "The daily quota resets at midnight Pacific time."
+                : "Wait a minute and try again; if it stops again right away, the daily quota is used up."}
+              <span className="mt-1 block text-xs opacity-80">{stopped.stopped_reason}</span>
+            </div>
+            <button onClick={() => setStopped(null)} className="text-xs underline" aria-label="Dismiss">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {batchError && !busy && (
+        <div className="mb-4">
+          <ErrorBox error={batchError} />
         </div>
       )}
       {lastRun && !busy && (

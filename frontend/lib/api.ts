@@ -459,7 +459,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /** A background "Triage next N" batch; it keeps running on the server if the page is left. */
 export type BatchJob = {
   id: string;
-  status: "running" | "done" | "failed";
+  status: "running" | "done" | "stopped" | "failed";
   total: number;
   done: number;
   failed: number;
@@ -470,6 +470,12 @@ export type BatchJob = {
   started_by: string;
   started_at: string;
   finished_at: string | null;
+  /** Set when the batch stopped early because Gemini's quota ran out. */
+  stopped_reason: string | null;
+  /** True when it was the daily quota (resets at midnight Pacific), not a per-minute limit. */
+  stopped_daily: boolean;
+  /** Complaints not attempted after the stop; they stay in the incoming queue. */
+  skipped: number;
 };
 
 export const api = {

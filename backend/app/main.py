@@ -1,11 +1,13 @@
 """TriageIQ API entry point."""
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.db import init_db
+from app.llm import QuotaExceeded
 from app.routers.api import router
 from app.routers.auth import router as auth_router
 from app.routers.evals import router as evals_router
@@ -59,6 +61,12 @@ app.include_router(evals_router, prefix="/api")
 app.include_router(intake_router, prefix="/api")
 app.include_router(ops_router, prefix="/api")
 app.include_router(business_router, prefix="/api")
+
+
+@app.exception_handler(QuotaExceeded)
+def quota_exceeded(_: Request, exc: QuotaExceeded):
+    """Gemini quota errors become a clear 429 instead of a generic 500."""
+    return JSONResponse(status_code=429, content={"detail": str(exc), "daily": exc.daily})
 
 
 @app.get("/api/ping")
