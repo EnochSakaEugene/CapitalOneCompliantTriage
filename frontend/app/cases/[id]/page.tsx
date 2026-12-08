@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRole } from "@/components/role";
 import { can } from "@/lib/access";
 import { Button, Card, DeadlineChip, ErrorBox, FlagChips, Loading, RiskBadge, StatusPill } from "@/components/ui";
-import { api, streamTriage, type CaseDetail, type Grounding, type SimilarCase, type TraceStep } from "@/lib/api";
+import { api, streamTriage, type CaseDetail, type ComplianceReview, type Grounding, type SimilarCase, type TraceStep } from "@/lib/api";
 
 const AGENT_LABELS: Record<string, string> = {
   screen: "Safety Screen (injection + language)",
@@ -102,6 +102,49 @@ function GroundingPanel({ g, title }: { g: Grounding; title: string }) {
   );
 }
 
+const ACTION_STYLE: Record<ComplianceReview["recommended_action"], string> = {
+  reply_and_close: "border-ok/30 bg-ok-light text-ok",
+  investigate_further: "border-warn/40 bg-warn-light text-warn",
+  refer_to_legal: "border-alert/30 bg-alert-light text-alert",
+};
+
+function ReviewNotes({ notes }: { notes: ComplianceReview }) {
+  return (
+    <div className="mb-3 rounded-md border border-line bg-gray-50 p-3 text-sm">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="font-semibold text-navy-dark">Compliance review notes</div>
+        <span className="text-xs text-muted">
+          AI-generated for {notes.generated_by} · {new Date(notes.generated_at).toLocaleString()} · {notes.model}
+        </span>
+      </div>
+      <p className="text-gray-700">{notes.case_summary}</p>
+      <div className={`mt-2 rounded border px-2 py-1.5 ${ACTION_STYLE[notes.recommended_action]}`}>
+        <span className="font-semibold">Recommended: {notes.recommended_action_label}.</span> {notes.action_reason}
+      </div>
+      <div className="mt-2 grid gap-3 md:grid-cols-2">
+        <div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-muted">Key risks</div>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {notes.key_risks.map((r, i) => <li key={i}>{r}</li>)}
+          </ul>
+        </div>
+        <div>
+          <div className="text-xs font-semibold uppercase tracking-wide text-muted">Verify before sending</div>
+          <ul className="mt-1 space-y-1">
+            {notes.checks_before_sending.map((c, i) => (
+              <li key={i}>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-1" /> <span>{c}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SimilarCases({ id }: { id: number }) {
   const [rows, setRows] = useState<SimilarCase[] | null>(null);
   const [open, setOpen] = useState<number | null>(null);
@@ -177,6 +220,23 @@ export default function CasePage() {
   const [correcting, setCorrecting] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [liveSteps, setLiveSteps] = useState<TraceStep[] | null>(null); // non-null while agents run
+  const [generating, setGenerating] = useState(false);
+
+  /** Compliance Review Agent for this case: review notes plus a careful draft the officer edits. */
+  const generateReview = async () => {
+    if (!data) return;
+    setGenerating(true);
+    setBusy(true);
+    setError(null);
+    try {
+      apply(await api.complianceReview(data.id));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setGenerating(false);
+      setBusy(false);
+    }
+  };
 
   /** Re-run (or first run) of the agents, streamed so each step appears as it finishes. */
   const rerun = async () => {
@@ -366,11 +426,33 @@ export default function CasePage() {
                 title={t.route === "compliance" ? "Compliance review" : "Draft reply (requires approval)"}
                 right={<span className="text-xs text-muted">Reviewer: {role}</span>}
               >
-                {t.route === "compliance" && !t.draft_reply && !done && (
+                {data.status === "escalated" && !t.draft_reply && !done && (
                   <p className="mb-2 rounded border border-alert/30 bg-alert-light p-2 text-sm text-alert">
-                    Routed to Compliance: no automatic draft for high-risk cases. Write the response below.
+                    Routed to Compliance: no automatic draft for high-risk cases.{" "}
+                    {can.close(role)
+                      ? "Click Generate review for AI review notes and a draft reply for this case, or write the response below."
+                      : "A Compliance Officer reviews and responds."}
                   </p>
                 )}
+                {data.status === "escalated" && !done && can.close(role) && (
+                  <div className="mb-3 flex flex-wrap items-center gap-3 print:hidden">
+                    <Button onClick={generateReview} busy={generating} disabled={busy && !generating}>
+                      {generating
+                        ? "Generating review…"
+                        : t.compliance_review
+                          ? "Regenerate review"
+                          : "Generate review"}
+                    </Button>
+                    <span className="text-xs text-muted">
+                      {generating
+                        ? "The Compliance Review Agent is reading this case, its risk flags and the policy excerpts."
+                        : t.compliance_review && edited
+                          ? "Regenerating replaces your edits to the reply."
+                          : "AI suggestion only: you edit the reply and decide whether to send it and close the case."}
+                    </span>
+                  </div>
+                )}
+                {t.compliance_review && !done && <ReviewNotes notes={t.compliance_review} />}
                 <textarea
                   value={reply}
                   onChange={(e) => { setReply(e.target.value); setRecheck(null); }}
@@ -410,7 +492,9 @@ export default function CasePage() {
                       <>
                         <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Resolution notes"
                           className="min-w-56 flex-1 rounded-md border border-line px-3 py-2 text-sm" />
-                        <Button onClick={() => act(() => api.close(data.id, role, reason, reply || undefined))} disabled={busy}>Close case</Button>
+                        <Button onClick={() => act(() => api.close(data.id, role, reason, reply || undefined))} disabled={busy}>
+                          {reply.trim() ? "Send reply & close case" : "Close case"}
+                        </Button>
                       </>
                     )}
                     <Button variant="secondary" onClick={rerun} busy={liveSteps !== null} disabled={busy}>

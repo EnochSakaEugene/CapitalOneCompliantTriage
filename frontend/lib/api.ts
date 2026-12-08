@@ -88,10 +88,25 @@ export interface TriageResult {
   corrected_issue: string | null;
   corrected_by: string | null;
   edit_ratio: number | null;
+  /** Notes from the Compliance Review Agent, once a Compliance Officer has clicked "Generate review". */
+  compliance_review: ComplianceReview | null;
   total_ms: number | null;
   tokens: { in: number; out: number };
   model_info: Record<string, unknown>;
   trace: TraceStep[];
+}
+
+export interface ComplianceReview {
+  case_summary: string;
+  key_risks: string[];
+  checks_before_sending: string[];
+  recommended_action: "reply_and_close" | "investigate_further" | "refer_to_legal";
+  recommended_action_label: string;
+  action_reason: string;
+  generated_by: string;
+  generated_at: string;
+  model: string;
+  ms: number;
 }
 
 export interface AuditEvent {
@@ -558,6 +573,7 @@ export const api = {
   similar: (id: number, k = 3) => request<SimilarCase[]>(`/cases/${id}/similar?k=${k}`),
   correct: (id: number, product: string, issue: string) =>
     request<CaseDetail>(`/cases/${id}/correct`, { method: "POST", body: JSON.stringify({ product, issue }) }),
+  complianceReview: (id: number) => request<CaseDetail>(`/cases/${id}/compliance-review`, { method: "POST" }),
   verifyReply: (id: number, reply: string) =>
     request<Grounding>(`/cases/${id}/verify`, { method: "POST", body: JSON.stringify({ reply }) }),
   intakeSamples: () => request<{ label: string; channel: string; state: string; text: string }[]>("/intake/samples"),

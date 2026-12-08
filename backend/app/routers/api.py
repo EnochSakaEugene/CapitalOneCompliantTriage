@@ -9,6 +9,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app import jobs
+from app.agents.compliance import generate_review
 from app.agents.graph import load_taxonomy, run_triage
 from app.agents.verify import check as verify_draft
 from app.llm import model_name
@@ -153,18 +154,38 @@ def escalate(complaint_id: int, body: ReviewIn, db: Session = Depends(get_db),
     return get_complaint(complaint_id, db)
 
 
+@router.post("/cases/{complaint_id}/compliance-review")
+def compliance_review(complaint_id: int, db: Session = Depends(get_db),
+                      user: User = Depends(require_roles("compliance"))):
+    """Compliance Review Agent for one case: review notes plus a careful draft reply.
+    Replaces the case's draft (the officer still edits it and decides); nothing is sent."""
+    c = _get(db, complaint_id)
+    if not c.triage:
+        raise HTTPException(400, "Complaint has not been triaged")
+    if c.status in ("approved", "closed"):
+        raise HTTPException(400, "This case is already closed")
+    generate_review(db, c, user.username)
+    return get_complaint(complaint_id, db)
+
+
 @router.post("/cases/{complaint_id}/close")
 def close(complaint_id: int, body: ReviewIn, db: Session = Depends(get_db),
           user: User = Depends(require_roles("compliance"))):
-    """Compliance closes an escalated case after handling it."""
+    """Compliance closes an escalated case after handling it, optionally with the reply sent."""
     c = _get(db, complaint_id)
     c.status = "closed"
+    edit_ratio = None
     if c.triage:
         c.triage.reviewed_at = datetime.now()
         c.triage.reviewer = user.username
         if body.final_reply:
             c.triage.final_reply = body.final_reply
-    log_event(db, f"user:{user.username}", "close", complaint_id, reason=body.reason)
+            draft = c.triage.draft_reply or ""
+            if draft:  # how much the officer changed the AI draft (same signal as approve)
+                edit_ratio = round(1 - difflib.SequenceMatcher(None, draft, body.final_reply).ratio(), 3)
+                c.triage.edit_ratio = edit_ratio
+    log_event(db, f"user:{user.username}", "close", complaint_id, reason=body.reason,
+              replied=bool(body.final_reply), edit_ratio=edit_ratio)
     db.commit()
     return get_complaint(complaint_id, db)
 

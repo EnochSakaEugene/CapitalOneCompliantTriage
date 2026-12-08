@@ -264,3 +264,24 @@ def test_batch_stops_early_when_quota_runs_out(client, monkeypatch):
     assert cur["failed"] == 1 and cur["skipped"] == cur["total"] - 1
     monkeypatch.setattr(jobs, "_triage_one", real)
     client.post("/api/triage-batch?limit=20")  # leave the data fully triaged for later tests
+
+
+def test_compliance_review_for_one_escalated_case(client):
+    cid = 900000002  # fraud complaint: escalated with no automatic draft
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE complaints SET status='escalated' WHERE id=900000002"))
+    before = client.get(f"/api/complaints/{cid}").json()
+    assert before["triage"]["route"] == "compliance" and before["triage"]["compliance_review"] is None
+    d = client.post(f"/api/cases/{cid}/compliance-review").json()
+    t, notes = d["triage"], d["triage"]["compliance_review"]
+    assert d["status"] == "escalated"  # nothing is sent or closed automatically
+    assert t["draft_reply"] and "Compliance Team" in t["draft_reply"]
+    assert notes["recommended_action"] in ("reply_and_close", "investigate_further", "refer_to_legal")
+    assert notes["checks_before_sending"] and notes["case_summary"] and notes["generated_by"] == "test-admin"
+    assert t["grounding"]["score"] is not None
+    assert any(e["action"] == "generate_review" for e in d["audit"])
+    edited = t["draft_reply"].replace("Dear Customer", "Dear Ms. Rivera")
+    closed = client.post(f"/api/cases/{cid}/close", json={"reason": "Replied after review", "final_reply": edited}).json()
+    assert closed["status"] == "closed" and closed["triage"]["final_reply"] == edited
+    assert 0 < closed["triage"]["edit_ratio"] < 0.2
+    assert client.post(f"/api/cases/{cid}/compliance-review").status_code == 400  # closed cases are final

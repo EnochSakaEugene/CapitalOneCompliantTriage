@@ -39,7 +39,8 @@ def triage_dict(t: Triage | None) -> dict | None:
         "edit_ratio": t.edit_ratio,
         "total_ms": t.total_ms,
         "tokens": {"in": t.tokens_in or 0, "out": t.tokens_out or 0},
-        "model_info": {k: v for k, v in (t.model_info or {}).items() if k != "trace"},
+        "model_info": {k: v for k, v in (t.model_info or {}).items() if k not in ("trace", "compliance_review")},
+        "compliance_review": (t.model_info or {}).get("compliance_review"),
         "trace": (t.model_info or {}).get("trace", []),
     }
 
